@@ -24,3 +24,5 @@ data/chat_history/*.json
 *.log
 
 .pytest_cache/
+
+session-*.md

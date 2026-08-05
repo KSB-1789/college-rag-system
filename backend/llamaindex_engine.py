@@ -260,8 +260,8 @@ def _lexical_retrieve(keywords: List[str], max_nodes: int = 6):
         raw = docs[i] or ""
         if not raw:
             continue
-        # Normalize punctuation to spaces on both sides so "Sessional Test -1"
-        # matches "sessional test-1" / "sessional test 1".
+        # Normalize punctuation to spaces on both sides so "Part 5.2-A"
+        # matches "part 5.2-a" / "part 5 2 a".
         text = norm.sub(" ", raw.lower())
         chunk_tokens = set(text.split())
         matched = {k for k in keywords if _keyword_matches(k, text, chunk_tokens)}
@@ -354,6 +354,13 @@ def query(
     response_synthesizer = _build_synthesizer(mode)
     response = response_synthesizer.synthesize(query_text, nodes=combined_nodes)
 
+    answer = str(response).strip() if response else ""
+    # Reasoning models (e.g. qwen3) can spend a tight num_predict budget on
+    # reasoning tokens and return no content at all ("Empty Response").
+    if not answer or answer.lower() == "empty response":
+        response = _build_synthesizer("normal").synthesize(query_text, nodes=combined_nodes)
+        answer = str(response).strip() if response else ""
+
     sources = []
     for i, item in enumerate(getattr(response, "source_nodes", []) or []):
         node = getattr(item, "node", item)
@@ -370,7 +377,6 @@ def query(
             "score": score,
         })
 
-    answer = str(response).strip() if response else ""
     return {
         "answer": answer,
         "sources": sources,

@@ -1,3 +1,8 @@
 $ErrorActionPreference = "Stop"
-$env:Path = "C:\Users\bhang\ksb\learning\projects\college-rag-system\.venv\Scripts;" + $env:Path
-& "C:\Users\bhang\ksb\learning\projects\college-rag-system\.venv\Scripts\python.exe" -m uvicorn main:app --reload --port 8000
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+$Python = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+if (-not (Test-Path $Python)) {
+    Write-Error "Virtual environment not found at $Python. Create it with: python -m venv `"$ProjectRoot\.venv`""
+    exit 1
+}
+& $Python -m uvicorn main:app --reload --port 8000

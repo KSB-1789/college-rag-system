@@ -118,12 +118,10 @@ class DocumentProcessor:
         page_number: int
     ) -> List[DocumentChunk]:
         """
-        SAFE FIX:
-        First split by meaningful lines (tables),
-        then apply existing token chunking per line.
+        Split text into meaningful lines (preserving table rows and paragraph
+        boundaries), then apply token-based chunking per line.
         """
 
-        # 🔒 NEW: line-based pre-splitting
         lines = text.split("\n")
         meaningful_lines = [l.strip() for l in lines if len(l.strip()) > 20]
 

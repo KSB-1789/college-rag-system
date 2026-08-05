@@ -3,7 +3,8 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "RAG System",
-  description: "Upload documents, ask questions, get cited answers",
+  description:
+    "Local document intelligence. Upload PDFs, DOCX, TXT, or MD files and ask questions with answers grounded in your documents, complete with source citations.",
   icons: { icon: "/icon.svg" },
 };
 

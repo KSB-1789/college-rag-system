@@ -1,7 +1,7 @@
-# College RAG – Next.js Frontend (Phase 4)
+# RAG System – Frontend
 
 - **Next.js 14** (App Router), TypeScript, Tailwind CSS
-- **Chat UI**: mode (normal / exam / eli12), conversation history, source citations
+- **Chat UI**: response modes (normal / concise), conversation history, source citations
 - **Document management**: upload (PDF, DOCX, TXT, MD), list sources, delete, clear all
 - **Real-time**: stats refresh every 10s; backend health check on load
 

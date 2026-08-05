@@ -60,7 +60,7 @@ The entire system runs locally on your machine — no data is sent to any cloud 
 | `main.py` | ~190 | **Entry point.** FastAPI app with all REST endpoints. Handles file uploads, queries, document deletion, conversation management. Initializes LlamaIndex on startup via the lifespan hook. |
 | `config.py` | ~100 | **All settings in one place.** LLM model name, Ollama URL, chunking parameters, retrieval thresholds, system prompts for different modes, API settings. No logic — just constants. |
 | `document_processor.py` | ~180 | **Document ingestion.** Extracts text from PDF (PyPDF2), DOCX (python-docx), TXT/MD files. Cleans whitespace and special characters. Chunks text by splitting into meaningful lines, then token-based chunking with overlap. Returns `DocumentChunk` objects with source file, page number, and metadata. |
-| `llamaindex_engine.py` | ~300 | **RAG orchestration.** Manages the ChromaDB vector store (via `chromadb.PersistentClient`, so vectors survive restarts) and LlamaIndex index. Handles adding documents, deleting by source, clearing all data, and querying. The `query()` function uses **hybrid retrieval**: the current question is used as-is (previous turns are *never* mixed in, so a follow-up message never re-answers earlier ones), vector search runs over ChromaDB, and a **lexical pass** (`_lexical_retrieve`) scores chunks by query-term overlap so exact-mention chunks surface even when vector search ranks them low. Lexical matching is punctuation-insensitive and **typo-tolerant** (within 1 edit distance), so "Sessional Test -1" matches "sessional test-1", "test 1", or even a typo like "testt". It checks the relevance threshold, then synthesizes with a **mode-specific synthesizer** built from the system prompts in `config.py` (normal vs concise), each backed by its own LLM with a capped output length. |
+| `llamaindex_engine.py` | ~300 | **RAG orchestration.** Manages the ChromaDB vector store (via `chromadb.PersistentClient`, so vectors survive restarts) and LlamaIndex index. Handles adding documents, deleting by source, clearing all data, and querying. The `query()` function uses **hybrid retrieval**: the current question is used as-is (previous turns are *never* mixed in, so a follow-up message never re-answers earlier ones), vector search runs over ChromaDB, and a **lexical pass** (`_lexical_retrieve`) scores chunks by query-term overlap so exact-mention chunks surface even when vector search ranks them low. Lexical matching is punctuation-insensitive and **typo-tolerant** (within 1 edit distance), so "Maintenance Guide 5.2" matches "maintenance-guide 5.2", "maintenance guide 5 2", or even a typo like "maintenance gide". It checks the relevance threshold, then synthesizes with a **mode-specific synthesizer** built from the system prompts in `config.py` (normal vs concise), each backed by its own LLM with a capped output length. |
 | `llama_settings.py` | ~50 | **One-time LLM/embedding init.** Initializes LlamaIndex's global Settings with Ollama embedding model (nomic-embed-text) and LLM (qwen3:8b). `get_llm(mode)` builds an Ollama LLM with a capped context window (`num_ctx`) and output length (`num_predict`) — 1024 tokens for normal mode, 256 for concise — so answers are fast and bounded. Uses thread-safe singleton pattern so models are loaded once per process. |
 | `conversation.py` | ~40 | **Chat history.** Simple `ConversationManager` class that stores user/assistant message pairs, enforces a max turn limit, and can export/import to JSON files. |
 | `test_system.py` | ~150 | **Test suite.** Tests document processing (cleaning, chunking, file types), anti-hallucination logic (threshold checks, refusal messages), and conversation management. |
@@ -158,7 +158,7 @@ The original project used sentence-transformers (requires PyTorch, 2.2GB downloa
 
 ### Why Grounded Answers?
 
-For academic/legal/medical use, a wrong answer is worse than no answer. The system:
+For professional use cases (research, technical documentation, legal, medical), a wrong answer is worse than no answer. The system:
 - Checks relevance before calling the LLM (threshold = 0.35)
 - Refuses to answer if no documents are loaded
 - Refuses to answer if retrieved chunks aren't relevant enough
@@ -187,7 +187,7 @@ The system prevents fabrication through multiple layers:
 
 4. **Source Citations**: Every answer includes the source documents and page numbers, making it easy to verify.
 
-Retrieval uses a **hybrid strategy** to make grounding accurate: vector similarity finds thematically related chunks, while a lexical term-overlap pass guarantees chunks that literally contain the query's words (e.g. "Sessional Test-1 (Lectures 1-23)") are included even if they rank low on embedding distance. Keyword matching is **punctuation-insensitive** — hyphens, slashes and other symbols are treated as spaces on both sides — so "Sessional Test -1" in a PDF matches a query typed as "sessional test-1" or "sessional test 1". It is also **typo-tolerant** (within 1 edit distance), so "sessional testt 2 syllabus" still finds the "Sessional Test -2" chunk. Each message is answered independently — prior conversation turns are not injected into the prompt. The two result sets are merged and deduped before the LLM is called.
+Retrieval uses a **hybrid strategy** to make grounding accurate: vector similarity finds thematically related chunks, while a lexical term-overlap pass guarantees chunks that literally contain the query's words (e.g. "Maintenance Guide 5.2 (Steps 1-23)") are included even if they rank low on embedding distance. Keyword matching is **punctuation-insensitive** — hyphens, slashes and other symbols are treated as spaces on both sides — so "Maintenance Guide 5.2" in a PDF matches a query typed as "maintenance guide-5.2" or "maintenance guide 5 2". It is also **typo-tolerant** (within 1 edit distance), so "maintenance gide 5.2" still finds the "Maintenance Guide 5.2" chunk. Each message is answered independently — prior conversation turns are not injected into the prompt. The two result sets are merged and deduped before the LLM is called.
 
 ---
 
@@ -231,7 +231,7 @@ All settings are in `backend/config.py`:
 
 ### Add a New Chat Mode
 
-1. Add a new system prompt in `config.py` (like `EXAM_MODE_PROMPT`)
+1. Add a new system prompt in `config.py` (like `CONCISE_MODE_PROMPT`)
 2. Wire it into `_build_synthesizer()` in `llamaindex_engine.py` (add a branch that picks the prompt and token cap for the new mode)
 3. Add the mode to the frontend mode selector in `Chat.tsx`
 
