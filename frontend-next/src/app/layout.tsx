@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "File RAG Assistant",
-  description: "Q&A over your documents",
+  title: "RAG System",
+  description: "Upload documents, ask questions, get cited answers",
+  icons: { icon: "/icon.svg" },
 };
 
 export default function RootLayout({

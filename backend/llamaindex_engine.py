@@ -1,97 +1,50 @@
 """
-Phase 2: LlamaIndex Query Engine
-Orchestrates retrieval + synthesis with built-in citations and anti-hallucination.
-Uses ChromaDB for vector storage.
+LlamaIndex Query Engine
+Orchestrates retrieval + synthesis with citations and anti-hallucination.
+Uses ChromaDB for vector storage and Ollama for LLM/embeddings.
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import List, Dict, Any, Optional
-from threading import Lock
 
 from document_processor import DocumentChunk
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Lazy imports so legacy path works without LlamaIndex installed
 _index = None
 _chroma_client = None
-_collection_name_llama = "college_documents_llama"
-_embed_model = None
-_embed_model_lock = Lock()
+_collection_name = "rag_documents"
 
 
-def _ensure_llama_settings_initialized() -> None:
-    """
-    Ensure LlamaIndex global Settings are initialized.
-
-    We do this both via FastAPI lifespan (startup) and defensively here in case
-    module import order / reload behavior skips lifespan initialization.
-    """
+def _ensure_settings() -> None:
     try:
         from llama_settings import init_llamaindex_settings
-
         init_llamaindex_settings()
     except Exception as e:
-        # If this fails, we fall back to passing explicit models where needed.
-        logger.warning(f"LlamaIndex Settings init (fallback) failed: {e}")
-
-
-def _get_embed_model():
-    """
-    Return a singleton embedding model instance.
-
-    HuggingFaceEmbedding wraps SentenceTransformers; constructing it repeatedly causes
-    repeated HF Hub HEAD/GET requests and weight (re)loading. We cache it for the
-    lifetime of the process to avoid per-request initialization latency.
-    """
-    global _embed_model
-    if _embed_model is not None:
-        return _embed_model
-    with _embed_model_lock:
-        if _embed_model is not None:
-            return _embed_model
-        from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-        from config import EMBEDDING_MODEL
-        _embed_model = HuggingFaceEmbedding(model_name=f"sentence-transformers/{EMBEDDING_MODEL}")
-        return _embed_model
-
-
-def _get_llm():
-    from llama_index.llms.ollama import Ollama
-    from config import MODEL_NAME, OLLAMA_BASE_URL, TEMPERATURE
-    return Ollama(
-        model=MODEL_NAME,
-        base_url=OLLAMA_BASE_URL,
-        request_timeout=120.0,
-        temperature=TEMPERATURE,
-    )
+        logger.warning(f"LlamaIndex Settings init failed: {e}")
 
 
 def _get_chroma_collection():
     global _chroma_client
     import chromadb
-    from chromadb.config import Settings
     from config import VECTOR_DB_DIR
     if _chroma_client is None:
         persist_path = str(Path(VECTOR_DB_DIR))
         Path(persist_path).mkdir(parents=True, exist_ok=True)
-        _chroma_client = chromadb.Client(
-            Settings(persist_directory=persist_path, anonymized_telemetry=False)
-        )
+        _chroma_client = chromadb.PersistentClient(path=persist_path)
     return _chroma_client.get_or_create_collection(
-        name=_collection_name_llama,
+        name=_collection_name,
         metadata={"hnsw:space": "cosine"},
     )
 
 
 def _get_index():
-    """Build or load VectorStoreIndex from Chroma (LlamaIndex)."""
     global _index
     if _index is not None:
         return _index
-    _ensure_llama_settings_initialized()
+    _ensure_settings()
     from llama_index.core import VectorStoreIndex, StorageContext
     from llama_index.vector_stores.chroma import ChromaVectorStore
     chroma_collection = _get_chroma_collection()
@@ -113,7 +66,6 @@ def _get_index():
 
 
 def _chunks_to_documents(chunks: List[DocumentChunk]):
-    """Convert our DocumentChunk to LlamaIndex Document (one node per chunk)."""
     from llama_index.core import Document
     return [
         Document(
@@ -129,29 +81,25 @@ def _chunks_to_documents(chunks: List[DocumentChunk]):
 
 
 def add_documents(chunks: List[DocumentChunk]) -> None:
-    """Index document chunks into the LlamaIndex vector store."""
     if not chunks:
         return
-    _ensure_llama_settings_initialized()
+    _ensure_settings()
     from llama_index.core import VectorStoreIndex, StorageContext
     from llama_index.vector_stores.chroma import ChromaVectorStore
     docs = _chunks_to_documents(chunks)
     chroma_collection = _get_chroma_collection()
     vector_store = ChromaVectorStore(chroma_collection=chroma_collection)
     storage_context = StorageContext.from_defaults(vector_store=vector_store)
-    # Add to existing Chroma collection; next query will reload full index
     VectorStoreIndex.from_documents(
         docs,
         storage_context=storage_context,
     )
     global _index
-    _index = None  # Force reload from vector store so all docs are visible
+    _index = None
     logger.info(f"LlamaIndex: added {len(chunks)} chunks to index")
 
 
 def delete_by_source(source_file: str) -> None:
-    """Remove all nodes from the index that came from the given source file."""
-    # Chroma filter: where metadata.source_file == source_file
     try:
         coll = _get_chroma_collection()
         results = coll.get(where={"source_file": source_file}, include=[])
@@ -160,38 +108,32 @@ def delete_by_source(source_file: str) -> None:
             coll.delete(ids=ids)
             logger.info(f"LlamaIndex: deleted {len(ids)} nodes for source {source_file}")
         global _index
-        _index = None  # Force reload from vector store next query
+        _index = None
     except Exception as e:
         logger.warning(f"LlamaIndex delete_by_source: {e}")
 
 
 def clear_all() -> None:
-    """Clear the LlamaIndex Chroma collection."""
-    global _index, _chroma_client, _embed_model
+    global _index, _chroma_client
     try:
         if _chroma_client is not None:
             try:
-                _chroma_client.delete_collection(_collection_name_llama)
+                _chroma_client.delete_collection(_collection_name)
             except Exception:
                 pass
         _index = None
         _chroma_client = None
-        # Optional: drop cached embed model so a "clear" truly resets state.
-        # (Next request will lazily load it again.)
-        _embed_model = None
         logger.info("LlamaIndex: cleared index")
     except Exception as e:
         logger.warning(f"LlamaIndex clear_all: {e}")
 
 
 def get_stats() -> Dict[str, Any]:
-    """Return total chunks and unique source files for the LlamaIndex index."""
     try:
         coll = _get_chroma_collection()
         count = coll.count()
         if count == 0:
             return {"total_chunks": 0, "unique_documents": 0, "source_files": []}
-        # Peek to get metadata for source_files
         data = coll.get(limit=min(count, 10000), include=["metadatas"])
         raw_meta = data.get("metadatas") or []
         source_files = set()
@@ -208,31 +150,158 @@ def get_stats() -> Dict[str, Any]:
         return {"total_chunks": 0, "unique_documents": 0, "source_files": []}
 
 
+def _build_synthesizer(mode: str):
+    from llama_index.core import PromptTemplate
+    from llama_index.core.response_synthesizers import get_response_synthesizer
+    from llama_settings import get_llm
+    from config import SYSTEM_PROMPT, CONCISE_MODE_PROMPT
+
+    system_prompt = CONCISE_MODE_PROMPT if mode == "concise" else SYSTEM_PROMPT
+    text_qa_template = PromptTemplate(
+        f"""{system_prompt}
+
+Context information is below.
+---------------------
+{{context_str}}
+---------------------
+Given the context information and not prior knowledge, answer the query.
+Query: {{query_str}}
+Answer:"""
+    )
+    return get_response_synthesizer(
+        response_mode="compact",
+        llm=get_llm(mode),
+        text_qa_template=text_qa_template,
+    )
+
+
+_STOPWORDS = {
+    "what", "which", "who", "whom", "when", "where", "why", "how",
+    "give", "gives", "given", "tell", "tells", "explain", "describe",
+    "me", "my", "the", "a", "an", "this", "that", "these", "those",
+    "is", "are", "was", "were", "am", "be", "been", "being",
+    "do", "does", "did", "done", "have", "has", "had", "will", "would",
+    "can", "could", "should", "of", "in", "on", "for", "to", "from",
+    "and", "or", "but", "not", "no", "with", "without", "you", "your",
+    "about", "please", "also", "its", "it", "they", "them", "their",
+    "want", "need", "list", "cover", "covers", "covered", "mention",
+    "mentions", "mentioned", "under", "over", "into", "onto", "more",
+    "most", "very", "just", "only", "all",
+}
+
+# Chunks fed to the LLM. Kept at 6 so the 4096-token context window fits the
+# system prompt + chunks without the compact synthesizer trimming key content.
+_MAX_CONTEXT_CHUNKS = 6
+
+
+def _extract_keywords(text: str) -> List[str]:
+    """Extract distinctive single tokens + bigrams from a query string."""
+    tokens = re.findall(r"[a-zA-Z0-9]+", text.lower())
+    kept = [t for t in tokens if len(t) >= 3 and t not in _STOPWORDS]
+    terms = set(kept)
+    for a, b in zip(kept, kept[1:]):
+        terms.add(f"{a} {b}")
+    return sorted(terms, key=len, reverse=True)[:8]
+
+
+_TYPO_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def _typo_variants(tok: str):
+    """tok plus every string within 1 edit distance (typo-tolerant matching)."""
+    yield tok
+    for i in range(len(tok)):
+        yield tok[:i] + tok[i + 1:]  # deletion
+        for ch in _TYPO_ALPHABET:
+            yield tok[:i] + ch + tok[i + 1:]  # substitution
+            yield tok[:i] + ch + tok[i:]      # insertion
+    for ch in _TYPO_ALPHABET:
+        yield tok + ch
+
+
+def _keyword_matches(k: str, text: str, chunk_tokens: set) -> bool:
+    """Match a keyword against a normalized chunk: exact substring (so hyphens
+    and spacing are ignored), or all its tokens present within 1 edit distance
+    (so "testt" still matches "test")."""
+    if k in text:
+        return True
+    if " " in k:
+        a, b = k.split(" ", 1)
+        return bool({v for v in _typo_variants(a)} & chunk_tokens) and bool(
+            {v for v in _typo_variants(b)} & chunk_tokens
+        )
+    return bool({v for v in _typo_variants(k)} & chunk_tokens)
+
+
+def _lexical_retrieve(keywords: List[str], max_nodes: int = 6):
+    """Hybrid lexical retrieval: score all chunks by query-term overlap.
+
+    ChromaDB's native where_document filter is broken in the installed
+    version, so chunk texts are scanned in Python. Returns NodeWithScore
+    objects ranked by how many distinct query terms appear in each chunk.
+    Only chunks matching >=2 terms or a multi-word term are returned.
+    """
+    if not keywords:
+        return []
+    from llama_index.core.schema import TextNode, NodeWithScore
+    coll = _get_chroma_collection()
+    try:
+        data = coll.get(include=["documents", "metadatas"], limit=100000)
+    except Exception as e:
+        logger.warning(f"Lexical retrieval failed to fetch chunks: {e}")
+        return []
+    ids = data.get("ids") or []
+    docs = data.get("documents") or []
+    metas = data.get("metadatas") or []
+
+    scored = []
+    norm = re.compile(r"[^a-zA-Z0-9]+")
+    for i in range(len(ids)):
+        raw = docs[i] or ""
+        if not raw:
+            continue
+        # Normalize punctuation to spaces on both sides so "Sessional Test -1"
+        # matches "sessional test-1" / "sessional test 1".
+        text = norm.sub(" ", raw.lower())
+        chunk_tokens = set(text.split())
+        matched = {k for k in keywords if _keyword_matches(k, text, chunk_tokens)}
+        if not matched:
+            continue
+        # Require a strong signal: >=2 matched terms or a multi-word term.
+        if len(matched) < 2 and not any(" " in k for k in matched):
+            continue
+        score = min(0.9, 0.55 + 0.07 * len(matched))
+        node = TextNode(
+            text=docs[i],
+            metadata=dict(metas[i] or {}),
+            id_=ids[i],
+        )
+        scored.append(NodeWithScore(node=node, score=score))
+
+    scored.sort(key=lambda n: float(n.score or 0), reverse=True)
+    return scored[:max_nodes]
+
+
 def query(
     query_text: str,
     mode: str = "normal",
-    top_k: int = 5,
-    conversation_history: Optional[List[Dict[str, str]]] = None,
+    top_k: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    Run RAG query with LlamaIndex. Returns dict with answer, sources, and refusal flags.
-    Enforces MIN_RELEVANCE_FOR_ANSWER: if best retrieval score is low, returns refusal.
+    Run RAG query. Returns dict with answer, sources, and refusal flags.
+    Enforces MIN_RELEVANCE_FOR_ANSWER.
     """
     from config import (
         MIN_RELEVANCE_FOR_ANSWER,
+        TOP_K_RETRIEVAL,
         REFUSAL_NO_RELEVANT,
         REFUSAL_LOW_RELEVANCE,
-        SYSTEM_PROMPT,
-        EXAM_MODE_PROMPT,
-        ELI12_MODE_PROMPT,
-        ENABLE_RESTAURANT_VERTICAL,
-        RESTAURANT_SYSTEM_PROMPT,
     )
-    from llama_index.core.query_engine import RetrieverQueryEngine
     from llama_index.core.retrievers import VectorIndexRetriever
-    from llama_index.core.response_synthesizers import get_response_synthesizer
 
-    _ensure_llama_settings_initialized()
+    top_k = top_k or TOP_K_RETRIEVAL
+
+    _ensure_settings()
     stats = get_stats()
     if stats["total_chunks"] == 0:
         return {
@@ -242,24 +311,38 @@ def query(
             "refusal_reason": "no_documents",
         }
 
+    search_query = query_text
+
     index = _get_index()
 
-    # Retriever with top_k
     retriever = VectorIndexRetriever(
         index=index,
         similarity_top_k=top_k,
     )
-    # Optional: check retrieval scores before synthesis (anti-hallucination)
-    nodes = retriever.retrieve(query_text)
-    if not nodes:
+    vector_nodes = retriever.retrieve(search_query)
+
+    # Hybrid: merge lexical (term-overlap) matches with vector results so
+    # exact-mention chunks that vector search ranks low still surface.
+    keyword_nodes = _lexical_retrieve(_extract_keywords(search_query))
+
+    if not vector_nodes and not keyword_nodes:
         return {
             "answer": REFUSAL_NO_RELEVANT,
             "sources": [],
             "refused": True,
             "refusal_reason": "no_relevant",
         }
-    # LlamaIndex retriever returns NodeWithScore; .score can be similarity
-    best_score = float(getattr(nodes[0], "score", 0) or 0)
+
+    merged: Dict[str, Any] = {}
+    for n in keyword_nodes + vector_nodes:
+        merged[n.node.node_id] = n
+    combined_nodes = sorted(
+        merged.values(),
+        key=lambda n: float(getattr(n, "score", 0) or 0),
+        reverse=True,
+    )[:_MAX_CONTEXT_CHUNKS]
+
+    best_score = float(getattr(combined_nodes[0], "score", 0) or 0)
     if best_score < MIN_RELEVANCE_FOR_ANSWER:
         return {
             "answer": REFUSAL_LOW_RELEVANCE,
@@ -268,18 +351,9 @@ def query(
             "refusal_reason": "low_relevance",
         }
 
-    # Response synthesizer (context-only behavior is in SYSTEM_PROMPT via Ollama)
-    response_synthesizer = get_response_synthesizer(
-        llm=_get_llm(),
-        response_mode="compact",
-    )
-    query_engine = RetrieverQueryEngine(
-        retriever=retriever,
-        response_synthesizer=response_synthesizer,
-    )
-    response = query_engine.query(query_text)
+    response_synthesizer = _build_synthesizer(mode)
+    response = response_synthesizer.synthesize(query_text, nodes=combined_nodes)
 
-    # Format sources from source_nodes (may be NodeWithScore with .node and .score)
     sources = []
     for i, item in enumerate(getattr(response, "source_nodes", []) or []):
         node = getattr(item, "node", item)

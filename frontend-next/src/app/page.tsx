@@ -16,12 +16,12 @@ export default function Home() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="border-b border-zinc-800 px-4 py-3">
+      <header className="border-b border-zinc-800 px-4 py-3 text-center">
         <h1 className="text-xl font-semibold text-white">
-          College RAG Assistant
+          RAG System
         </h1>
         <p className="text-sm text-zinc-500">
-          Zero-hallucination Q&A · LlamaIndex · Ollama
+          Upload documents, ask questions, get cited answers
         </p>
         {backendOk === false && (
           <p className="text-amber-400 text-sm mt-2" role="alert">

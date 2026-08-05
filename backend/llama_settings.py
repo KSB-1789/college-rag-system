@@ -1,11 +1,7 @@
 """
-LlamaIndex global Settings initializer.
-
-Goal: load heavy models (embeddings / optional LLM) exactly once per process
-and reuse them across requests (upload + query).
+LlamaIndex global Settings initialization.
+One-time setup of embedding model and LLM via Ollama.
 """
-
-from __future__ import annotations
 
 import logging
 from threading import Lock
@@ -13,44 +9,47 @@ from threading import Lock
 logger = logging.getLogger(__name__)
 
 _initialized = False
-_init_lock = Lock()
+_lock = Lock()
+
+
+def get_llm(mode: str = "normal"):
+    from llama_index.llms.ollama import Ollama
+    from config import (
+        MODEL_NAME,
+        OLLAMA_BASE_URL,
+        OLLAMA_REQUEST_TIMEOUT,
+        TEMPERATURE,
+        MAX_TOKENS,
+        CONCISE_MAX_TOKENS,
+        CONTEXT_WINDOW,
+    )
+
+    max_tokens = CONCISE_MAX_TOKENS if mode == "concise" else MAX_TOKENS
+    return Ollama(
+        model=MODEL_NAME,
+        base_url=OLLAMA_BASE_URL,
+        request_timeout=OLLAMA_REQUEST_TIMEOUT,
+        temperature=TEMPERATURE,
+        context_window=CONTEXT_WINDOW,
+        additional_kwargs={"num_predict": max_tokens},
+    )
 
 
 def init_llamaindex_settings() -> None:
-    """
-    Initialize LlamaIndex global Settings once per process.
-
-    This ensures we do NOT instantiate SentenceTransformers / HuggingFaceEmbedding
-    on every request (which triggers HF Hub HTTP calls and weight loading).
-    """
     global _initialized
     if _initialized:
         return
-
-    with _init_lock:
+    with _lock:
         if _initialized:
             return
-
         from llama_index.core import Settings
-        from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-        from llama_index.llms.ollama import Ollama
-        from config import EMBEDDING_MODEL, MODEL_NAME, OLLAMA_BASE_URL, TEMPERATURE
+        from llama_index.embeddings.ollama import OllamaEmbedding
+        from config import EMBEDDING_MODEL, MODEL_NAME, OLLAMA_BASE_URL
 
-        logger.info("LlamaIndex: initializing global Settings (embed_model, llm)")
-
-        # Embeddings: load once per process
-        Settings.embed_model = HuggingFaceEmbedding(
-            model_name=f"sentence-transformers/{EMBEDDING_MODEL}",
-        )
-
-        # LLM: optional global default (keeps behavior consistent + avoids re-init)
-        Settings.llm = Ollama(
-            model=MODEL_NAME,
+        Settings.embed_model = OllamaEmbedding(
+            model_name=EMBEDDING_MODEL,
             base_url=OLLAMA_BASE_URL,
-            request_timeout=120.0,
-            temperature=TEMPERATURE,
         )
-
+        Settings.llm = get_llm()
         _initialized = True
-        logger.info("LlamaIndex: global Settings initialized")
-
+        logger.info(f"LlamaIndex initialized: llm={MODEL_NAME}, embeddings={EMBEDDING_MODEL}")

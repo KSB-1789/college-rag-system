@@ -1,40 +1,27 @@
-# College Knowledge Assistant
+# RAG System
 
-Zero-hallucination RAG (Retrieval-Augmented Generation) for academic Q&A. Answers **only** from your uploaded documents, with citations. Fully local (Ollama) with a Next.js frontend.
+A local Retrieval-Augmented Generation system. Upload documents, ask questions, get answers cited directly from your files. Runs entirely on your machine with Ollama.
 
-## What it does
+## Tech Stack
 
-- Answers questions **only from your documents** (no external knowledge)
-- Refuses to answer when context is missing or weak
-- Source citations: `[Document name, page X]`
-- Modes: **normal**, **exam** (concise), **eli12** (simple), **restaurant** (optional)
-- Supports PDF, DOCX, TXT, MD
-- Chat memory, document management, optional voice WebSocket
+- **Backend:** FastAPI + LlamaIndex
+- **Frontend:** Next.js 14 + Tailwind CSS
+- **Vector DB:** ChromaDB (persistent, local)
+- **Embeddings:** nomic-embed-text (via Ollama)
+- **LLM:** qwen3:8b (via Ollama)
 
-## Tech stack
-
-| Layer      | Tool                          |
-|-----------|-------------------------------|
-| Frontend  | Next.js 14 (App Router)       |
-| Backend   | FastAPI                       |
-| Orchestration | LlamaIndex (or legacy RAG) |
-| Vector DB | ChromaDB (persistent local store)      |
-| Embeddings| sentence-transformers         |
-| LLM       | Ollama (Llama3 / Mistral)     |
-
-## Quick start
+## Quick Start
 
 ### Prerequisites
 
 - Python 3.11+, Node.js 18+
-- Ollama: [ollama.com](https://ollama.com)
+- [Ollama](https://ollama.com) installed and running
 
-### 1. Ollama
+### 1. Pull models
 
 ```bash
-ollama pull llama3
-# or: ollama pull mistral
-ollama serve
+ollama pull qwen3:8b
+ollama pull nomic-embed-text
 ```
 
 ### 2. Backend
@@ -42,122 +29,77 @@ ollama serve
 ```bash
 pip install -r requirements.txt
 cd backend
-
-uvicorn main:app --reload --port 8000
+start.bat
 ```
+
+> **Windows note:** Always start the backend with `start.bat` (or `.\start.ps1`). This launches uvicorn through the project's `.venv` Python explicitly, so the server uses the right packages. Plain `uvicorn main:app` can accidentally resolve to a different Python environment (e.g. a global or agent venv) that is missing project dependencies.
 
 ### 3. Frontend
 
 ```bash
-npm install
 cd frontend-next
+npm install
 npm run dev
 ```
 
 Open **http://localhost:3000**. API: **http://localhost:8000**.
 
-Set `NEXT_PUBLIC_API_URL=http://localhost:8000` in `frontend-next/.env.local` if the backend is elsewhere.
+## How It Works
 
----
+1. **Upload** documents (PDF, DOCX, TXT, MD)
+2. Documents are **chunked** and **embedded** into vectors
+3. Vectors are stored in **ChromaDB** for fast similarity search
+4. On query, relevant chunks are **retrieved** using hybrid search — vector similarity plus a keyword/term-overlap pass so exact-mention chunks always surface — and fed to the LLM
+5. LLM generates an answer **only from those chunks**, with source citations
 
-## Project structure
+## Anti-Hallucination
 
-```
-college-rag-system/
-├── backend/
-│   ├── main.py              # FastAPI + WebSocket + lifespan
-│   ├── config.py            # All settings (LLM, embeddings, flags)
-│   ├── document_processor.py
-│   ├── embeddings.py
-│   ├── retrieval.py         # Legacy Chroma retriever
-│   ├── llm_handler.py       # Ollama + RAG prompts
-│   ├── llamaindex_engine.py # LlamaIndex query engine (when USE_LLAMAINDEX)
-│   ├── llama_settings.py    # Global LlamaIndex Settings (embed model + LLM)
-│   └── test_system.py
-├── frontend-next/           # Next.js 14 UI
-├── data/
-│   ├── uploads/
-│   ├── vectordb/            # Chroma persistence
-│   └── chat_history/
-└── requirements.txt
-└── README.md
-```
-
----
-
-## Config (`backend/config.py`)
-
-- **LLM**: `MODEL_NAME`, `OLLAMA_BASE_URL`, `TEMPERATURE`, `MAX_TOKENS`
-- **Embeddings**: `EMBEDDING_MODEL`, `EMBEDDING_DEVICE`
-- **Chunking**: `CHUNK_SIZE` (400), `CHUNK_OVERLAP` (50), `MIN_CHUNK_SIZE` (10)
-- **Retrieval**: `TOP_K_RETRIEVAL` (5), `MIN_RELEVANCE_FOR_ANSWER` (0.35)
-- **Features**: `USE_LLAMAINDEX` (True), `ENABLE_RESTAURANT_VERTICAL` (False), `VECTOR_STORE_TYPE` ("chroma")
-
-LlamaIndex is initialized once per backend process via `llama_settings.py` and the FastAPI lifespan hook in `main.py`, so the embedding model and LLM are not reloaded on every upload or query.
-
-Refusal messages and system prompts are in `config.py`; tune `MIN_RELEVANCE_FOR_ANSWER` if the system refuses too often (lower) or still answers off-topic (raise).
-
----
+- If no documents are loaded, the system refuses to answer
+- If retrieved chunks score below the relevance threshold (0.35), the system refuses
+- Every answer includes citations: `[Document name, page X]`
+- System prompts are context-first: answer from the documents, cite every claim, never invent facts — and only say "I don't have information about this in the provided documents." when the material genuinely doesn't cover the question
 
 ## API
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
-| POST   | `/upload` | Upload documents (multipart) |
-| POST   | `/query`  | Ask question (JSON: `query`, `mode`, `conversation_id`, `top_k`) |
-| GET    | `/stats`  | Chunks, documents, model name |
-| GET    | `/health` | Backend + vector store status |
-| DELETE | `/documents/{filename}` | Remove one document |
-| POST   | `/clear`  | Clear all documents and conversations |
-| DELETE | `/conversation/{id}` | Delete one conversation |
-| WS     | `/ws/voice` | Voice pipeline: send `{"type":"query","text":"..."}` (see Voice) |
+| POST | `/upload` | Upload documents |
+| POST | `/query` | Ask a question |
+| GET | `/stats` | Document/chunk counts |
+| GET | `/health` | System status |
+| DELETE | `/documents/{filename}` | Remove a document |
+| POST | `/clear` | Clear all documents |
+| DELETE | `/conversation/{id}` | Delete a conversation |
 
----
+## Configuration
 
-## Anti-hallucination (Phase 1)
+All settings are in `backend/config.py`. Key options:
 
-- **Relevance threshold**: If best retrieval score &lt; `MIN_RELEVANCE_FOR_ANSWER`, the system refuses and does not call the LLM.
-- **Refusals**: No documents loaded; no relevant docs; low relevance (configurable messages in `config.py`).
-- **Prompts**: Context-only, required citations, explicit “I don’t have information about this in the provided documents” when the answer isn’t in context.
+- `MODEL_NAME` — LLM model (default: `qwen3:8b`)
+- `EMBEDDING_MODEL` — embedding model (default: `nomic-embed-text`)
+- `CHUNK_SIZE` — tokens per chunk (default: 400)
+- `MIN_RELEVANCE_FOR_ANSWER` — refusal threshold (default: 0.35)
 
-**Tests:** `python -m pytest backend/test_system.py::TestPhase1AntiHallucination -v`
+## Running Tests
 
----
-
-## Restaurant vertical (optional)
-
-Set `ENABLE_RESTAURANT_VERTICAL = True` and send `mode: "restaurant"` in `/query`. Uses `RESTAURANT_SYSTEM_PROMPT` (menu/hours/policies, context-only). Add a “Restaurant” mode button in the Next.js UI to use it.
-
----
-
-## Voice (optional)
-
-WebSocket **`/ws/voice`**:
-
-- Send: `{"type": "query", "text": "your question", "mode": "normal", "top_k": 5}`
-- Receive: `{"type": "chunk", "content": "…"}` (streamed), then `{"type": "done", "answer": "…", "sources": […]}` or `{"type": "error", "message": "…"}`
-- Optional: `{"type": "ping"}` / `{"type": "pong"}`
-
-Ready for a Bland.ai (or similar) STT/TTS pipeline: send transcribed text in `query.text`, use streamed chunks for low-latency TTS.
-
----
-
-## Deployment (summary)
-
-- **Security**: Auth, rate limiting, HTTPS, CORS, input validation.
-- **Run**: Backend (uvicorn/gunicorn), frontend (Next.js build + start), Ollama.
-- **Data**: Back up `data/` (uploads, vectordb, chat_history).
-
----
+```bash
+cd backend
+pytest test_system.py -v
+```
 
 ## Troubleshooting
 
-- **Backend 500**: Check logs; ensure Ollama is running (`ollama serve`, `curl http://localhost:11434/api/tags`).
-- **No results**: `GET /stats` — confirm `total_chunks` &gt; 0; check `data/vectordb/`.
-- **Frontend can’t reach API**: Set `NEXT_PUBLIC_API_URL` and CORS in backend.
-
----
+| Problem | Solution |
+|---------|----------|
+| `ModuleNotFoundError: No module named 'PyPDF2'` | uvicorn resolved to the wrong Python env. Start with `start.bat`, never bare `uvicorn`. |
+| Documents disappear after restarting the backend | Vector data is persisted in `data/vectordb/` (now via `chromadb.PersistentClient`). If it's missing, re-upload your documents. |
+| "I don't have information about this in the provided documents." | That's the grounded-answer behavior when the docs genuinely don't contain the answer. Rephrase or upload more relevant material. |
+| Answers are incomplete or miss an exact mention | Retrieval is hybrid (vector + keyword), so exact-mention chunks should surface. If a specific line is still missed, ask using its wording (e.g. "sessional test-2") — or increase `TOP_K_RETRIEVAL` in `backend/config.py` (default 8). |
+| Answer repeats or re-answers an earlier question | Each message is answered independently — previous conversation turns are never injected into the prompt. This was fixed; make sure the backend restarted. |
+| Typos in the query cause a miss | Lexical matching tolerates typos within 1 edit distance (e.g. "testt" → "test"), so minor typos still find the right chunk. |
+| Slow first answer | The first query loads the model into memory. `qwen3:8b` is an 8B model — on CPU it can take 10-30s per answer. Try a smaller model (`MODEL_NAME` in `backend/config.py`) if needed. |
+| Frontend can't connect to backend | Set `NEXT_PUBLIC_API_URL=http://localhost:8000` in `frontend-next/.env.local`. |
 
 ## License
 
-MIT — educational and commercial use.
+MIT

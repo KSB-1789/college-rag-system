@@ -61,6 +61,14 @@ export async function uploadFiles(files: File[]): Promise<DocumentInfo[]> {
   return res.json();
 }
 
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/conversation/${encodeURIComponent(conversationId)}`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) throw new Error(await res.text());
+}
+
 export async function deleteDocument(filename: string): Promise<void> {
   const res = await fetch(`${API_BASE}/documents/${encodeURIComponent(filename)}`, {
     method: "DELETE",

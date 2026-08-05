@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { query as apiQuery, type QueryResponse } from "@/lib/api";
+import { query as apiQuery, deleteConversation, type QueryResponse } from "@/lib/api";
 
 type Message = { role: "user" | "assistant"; content: string; sources?: QueryResponse["sources"] };
 
@@ -10,7 +10,7 @@ export default function Chat() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
-  const [mode, setMode] = useState<"normal" | "exam" | "eli12">("normal");
+  const [mode, setMode] = useState<"normal" | "concise">("normal");
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -48,10 +48,22 @@ export default function Chat() {
     }
   }
 
+  async function handleClear() {
+    if (conversationId) {
+      try {
+        await deleteConversation(conversationId);
+      } catch {
+        // best-effort: still clear local chat even if backend delete fails
+      }
+    }
+    setMessages([]);
+    setConversationId(null);
+  }
+
   return (
     <div className="flex flex-col h-full max-w-3xl mx-auto">
       <div className="flex gap-2 mb-3">
-        {(["normal", "exam", "eli12"] as const).map((m) => (
+        {(["normal", "concise"] as const).map((m) => (
           <button
             key={m}
             onClick={() => setMode(m)}
@@ -64,6 +76,13 @@ export default function Chat() {
             {m}
           </button>
         ))}
+        <button
+          onClick={handleClear}
+          disabled={loading || messages.length === 0}
+          className="ml-auto px-3 py-1.5 rounded-lg text-sm bg-zinc-800 text-zinc-400 hover:bg-red-600/20 hover:text-red-400 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          Clear chat
+        </button>
       </div>
       <div className="flex-1 overflow-y-auto space-y-4 pb-4">
         {messages.length === 0 && (
